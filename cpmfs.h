@@ -144,6 +144,7 @@ struct cpmSuperBlock
   int maxdir;
   int skew;
   int boottrk;
+  struct trackFmt *boottrkfmt;
   off_t offset;
   int type;
   int size;

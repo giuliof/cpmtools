@@ -21,6 +21,29 @@
 #endif
 /*}}}*/
 
+static size_t computeBootTrackSize(const struct cpmSuperBlock* drive) {
+  if (drive->boottrkfmt)
+  {
+    size_t bootTrackSize = 0;
+    int track;
+
+    for (track = 0; track < drive->boottrk; track++)
+    {
+      struct trackFmt *trackinfo = &drive->boottrkfmt[track];
+      if (trackinfo->secLength == 0 && trackinfo->sectrk == 0)
+        break;
+
+      bootTrackSize += trackinfo->secLength * trackinfo->sectrk;
+    }
+
+    bootTrackSize += (drive->boottrk - track) * drive->secLength * drive->sectrk;
+
+    return bootTrackSize;
+  }
+
+  return drive->secLength * drive->sectrk * drive->boottrk;
+}
+
 /* mkfs -- make file system */ /*{{{*/
 static int mkfs(struct cpmSuperBlock *drive, const char *name, const char *format, const char *label, char *bootTracks, int timeStamps)
 {
@@ -42,8 +65,8 @@ static int mkfs(struct cpmSuperBlock *drive, const char *name, const char *forma
   /*}}}*/
   /* write system tracks */ /*{{{*/
   /* this initialises only whole tracks, so it skew is not an issue */
-  trkbytes=drive->secLength*drive->sectrk;
-  for (i=0; i<trkbytes*drive->boottrk; i+=drive->secLength) if (write(fd, bootTracks+i, drive->secLength)!=(ssize_t)drive->secLength)
+  trkbytes=computeBootTrackSize(drive);
+  if (write(fd, bootTracks, trkbytes)!=(ssize_t)trkbytes)
   {
     boo=strerror(errno);
     close(fd);
@@ -198,7 +221,7 @@ int main(int argc, char *argv[]) /*{{{*/
   }
   drive.dev.opened=0;
   cpmReadSuper(&drive,&root,format);
-  bootTrackSize=drive.boottrk*drive.secLength*drive.sectrk;
+  bootTrackSize= computeBootTrackSize(&drive);
   if ((bootTracks=malloc(bootTrackSize))==(void*)0)
   {
     fprintf(stderr,"%s: can not allocate boot track buffer: %s\n",cmd,strerror(errno));

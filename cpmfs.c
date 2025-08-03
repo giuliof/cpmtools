@@ -746,6 +746,78 @@ static int parseLine(struct cpmSuperBlock *d, const char *format, char *line, in
           }
         }
         else if (strcmp(argv[0],"boottrk")==0) d->boottrk=strtol(argv[1],(char**)0,0);
+        else if (strcmp(argv[0],"boottrkgeometry")==0)
+        {
+          int pass,sectors;
+
+          for (pass=0; pass<2; ++pass)
+          {
+            int fieldno=0;
+            sectors=0;
+            for (s=argv[1]; *s; )
+            {
+              char *end;
+
+              int field=strtol(s,&end,10);
+              if (pass == 1)
+              {
+                switch (fieldno)
+                {
+                  case 0:
+                    d->boottrkfmt[sectors].secLength = field;
+                    break;
+
+                  case 1:
+                    d->boottrkfmt[sectors].sectrk = field;
+                    break;
+                }
+              }
+
+              if (end==s)
+              {
+                fprintf(stderr,"%s: invalid boottrkfmt `%s' at `%s' in line %d\n",cmd,argv[1],s,ln);
+                exit(1);
+              }
+              s=end;
+
+              // Separator between fields
+              if (*s==',')
+              {
+                fieldno++;
+                s++;
+              }
+              // Separator between sectors
+              else if (*s==' ')
+              {
+                sectors++;
+                fieldno=0;
+                s++;
+              }
+            }
+            // Count the last sector
+            sectors++;
+
+            if (sectors > d->boottrk)
+            {
+              fprintf(stderr,"%s: invalid boottrkfmt `%s' at `%s' in line %d\n",cmd,argv[1],s,ln);
+              exit(1);
+            }
+
+            // Add trailing null element
+            if (pass == 1) {
+              d->boottrkfmt[sectors].secLength = 0;
+              d->boottrkfmt[sectors].sectrk = 0;
+            }
+            sectors++;
+            if (fieldno==0)
+            {
+              fprintf(stderr,"%s: invalid boottrkfmt `%s' at `%s' in line %d\n",cmd,argv[1],s,ln);
+              exit(1);
+            }
+
+            if (pass==0) d->boottrkfmt=malloc(sizeof(struct trackFmt)*sectors);
+          }
+        }
         else if (strcmp(argv[0],"offset")==0)  
         {
           off_t val;
@@ -927,7 +999,7 @@ static int amsReadSuper(struct cpmSuperBlock *d, const char *format)
   unsigned char boot_sector[512], *boot_spec;
   const char *err;
 
-  Device_setGeometry(&d->dev,512,9,40,0,"pcw180");
+  Device_setGeometry(&d->dev,512,9,40,0,d->boottrkfmt,"pcw180");
   if ((err=Device_readSector(&d->dev, 0, 0, (char *)boot_sector)))
   {
     fprintf(stderr,"%s: Failed to read Amstrad superblock (%s)\n",cmd,err);
@@ -1034,7 +1106,7 @@ int cpmReadSuper(struct cpmSuperBlock *d, struct cpmInode *root, const char *for
   if (strcmp(format,"amstrad")==0) amsReadSuper(d,format);
   else if (strncmp(format,"diskdef",7)==0) inlineReadSuper(d,format);
   else diskdefReadSuper(d,format);
-  boo = Device_setGeometry(&d->dev,d->secLength,d->sectrk,d->tracks,d->offset,d->libdskGeometry);
+  boo = Device_setGeometry(&d->dev,d->secLength,d->sectrk,d->tracks,d->offset,d->boottrkfmt,d->libdskGeometry);
   if (boo) return -1;
 
   if (d->skewtab==(int*)0) /* generate skew table */ /*{{{*/
@@ -1252,6 +1324,7 @@ void cpmUmount(struct cpmSuperBlock *sb)
   if (sb->type&CPMFS_DS_DATES) free(sb->ds);
   free(sb->alv);
   free(sb->skewtab);
+  free(sb->boottrkfmt);
   free(sb->dir);
   if (sb->passwdLength) free(sb->passwd);
 }

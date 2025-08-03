@@ -26,9 +26,16 @@
 #endif
 /*}}}*/
 
+struct trackSts_t {
+  int track; /* The currently selected track */
+  int sector; /* The currently selected sector */
+  int secLength; /* Sector size on the current track */
+  int secPerTrack; /* Number of sectors in current track */
+};
+
 extern char **environ;
 
-static char *mapbuf;
+static char *mapbuf = NULL;
 
 static struct tm *cpmtime(char lday, char hday, char hour, char min) /*{{{*/
 {
@@ -153,13 +160,13 @@ static void map(struct cpmSuperBlock *sb) /*{{{*/
 /*}}}*/
 static void data(struct cpmSuperBlock *sb, const char *buf, unsigned long int pos) /*{{{*/
 {
-  int offset=(pos%sb->secLength)&~0x7f;
+  int offset=pos&~0x7f;
   unsigned int i;
 
   for (i=0; i<128; ++i)
   {
     move(4+(i>>4),(i&0x0f)*3+!!(i&0x8)); printw("%02x",buf[i+offset]&0xff);
-    if (pos%sb->secLength==i+offset) attron(A_REVERSE);
+    if (pos==i+offset) attron(A_REVERSE);
     move(4+(i>>4),50+(i&0x0f)); printw("%c",isprint((unsigned char)buf[i+offset]) ? buf[i+offset] : '.');
     attroff(A_REVERSE);
   }
@@ -179,10 +186,13 @@ int main(int argc, char *argv[]) /*{{{*/
   struct cpmInode root;
   const char *format;
   int c,usage=0;
-  off_t pos;
+  off_t secOffset;
+  off_t fileOffset = 0;
   chtype ch;
   int reload;
-  char *buf;
+  char *buf = NULL;
+  int bufSize = 0;
+  struct trackSts_t trackSts = {0};
   /*}}}*/
 
   /* parse options */ /*{{{*/
@@ -216,12 +226,6 @@ int main(int argc, char *argv[]) /*{{{*/
     exit(1);
   }
   /*}}}*/
-  /* alloc sector buffers */ /*{{{*/
-  if ((buf=malloc(drive.secLength))==(char*)0 || (mapbuf=malloc(drive.secLength))==(char*)0)
-  {
-    fprintf(stderr,"fsed.cpm: can not allocate sector buffer (%s).\n",strerror(errno));
-    exit(1);
-  }
   /*}}}*/
   /* init curses */ /*{{{*/
   initscr();
@@ -234,36 +238,54 @@ int main(int argc, char *argv[]) /*{{{*/
   clear();
   /*}}}*/
 
-  pos=0;
+  secOffset=0;
   reload=1;
   do
   {
     /* display position and load data */ /*{{{*/
     clear();
-    move(2,0); printw("Byte %8lu (0x%08lx)  ",pos,pos);
-    if (pos<(drive.boottrk*drive.sectrk*drive.secLength))
-    {
-      printw("Physical sector %3lu  ",((pos/drive.secLength)%drive.sectrk)+1);
-    }
-    else
-    {
-      printw("Sector %3lu ",((pos/drive.secLength)%drive.sectrk)+1);
-      printw("(physical %3d)  ",drive.skewtab[(pos/drive.secLength)%drive.sectrk]+1);
-    }
-    printw("Offset %5lu  ",pos%drive.secLength);
-    printw("Track %5lu",pos/(drive.secLength*drive.sectrk));
-    move(LINES-3,0); printw("N)ext track    P)revious track");
-    move(LINES-2,0); printw("n)ext record   p)revious record     f)orward byte      b)ackward byte");
-    move(LINES-1,0); printw("i)nfo          q)uit");
     if (reload)
     {
-      if (pos<(drive.boottrk*drive.sectrk*drive.secLength))
+      if (secOffset < 0)
+        trackSts.sector--;
+      if (trackSts.sector < 0)
+        trackSts.track--;
+
+      Device_getTrackGeometry(&drive.dev, trackSts.track, &trackSts.secPerTrack, &trackSts.secLength);
+
+      // fix sector
+      if (trackSts.sector < 0)
+        trackSts.sector = trackSts.secPerTrack-1;
+      if (trackSts.sector >= trackSts.secPerTrack)
+        trackSts.sector = trackSts.secPerTrack-1;
+
+      // fix offset
+      if (secOffset < 0)
+        secOffset += trackSts.secLength;
+      else if (secOffset > trackSts.secLength)
+        secOffset = trackSts.secLength-1;
+
+      /* alloc sector buffers */ /*{{{*/
+      if (bufSize < trackSts.secLength)
       {
-        err=Device_readSector(&drive.dev,pos/(drive.secLength*drive.sectrk),(pos/drive.secLength)%drive.sectrk,buf);
+        if (buf) { free(buf); buf = NULL;}
+        if (mapbuf) { free(mapbuf); mapbuf = NULL;}
+
+        if ((buf=malloc(trackSts.secLength))==(char*)0 || (mapbuf=malloc(trackSts.secLength))==(char*)0)
+        {
+          fprintf(stderr,"fsed.cpm: can not allocate sector buffer (%s).\n",strerror(errno));
+          exit(1);
+        }
+
+        bufSize = trackSts.secLength;
+      }
+      if (trackSts.track < drive.boottrk)
+      {
+        err=Device_readSector(&drive.dev,trackSts.track,trackSts.sector,buf);
       }
       else
       {
-        err=Device_readSector(&drive.dev,pos/(drive.secLength*drive.sectrk),drive.skewtab[(pos/drive.secLength)%drive.sectrk],buf);
+        err=Device_readSector(&drive.dev,trackSts.track,drive.skewtab[trackSts.sector],buf);
       }
       if (err)
       {
@@ -272,34 +294,78 @@ int main(int argc, char *argv[]) /*{{{*/
       else reload=0;
     }
     /*}}}*/
+    fileOffset = secOffset;
+    if (trackSts.track < drive.boottrk)
+      fileOffset += trackSts.sector * trackSts.secLength;
+    else
+      fileOffset += drive.skewtab[trackSts.sector] * trackSts.secLength;
+    for (int track = 0; track < trackSts.track; track++)
+    {
+      int secPerTrack;
+      int secLength;
+      Device_getTrackGeometry(&drive.dev, track, &secPerTrack, &secLength);
+      fileOffset += secPerTrack * secLength;
+    }
+
+    move(2,0); printw("Byte %8lu (0x%08lx)  ",fileOffset,fileOffset);
+    if (trackSts.track < drive.boottrk)
+    {
+      printw("Physical sector %3lu  ",(unsigned long)(trackSts.sector+1));
+    }
+    else
+    {
+      printw("Sector %3lu ",(unsigned long)(trackSts.sector+1));
+      printw("(physical %3d)  ",drive.skewtab[trackSts.sector]+1);
+    }
+    printw("Offset %5lu  ",secOffset);
+    printw("Track %5lu",(unsigned long)(trackSts.track));
+    move(LINES-3,0); printw("N)ext track    P)revious track");
+    move(LINES-2,0); printw("n)ext record   p)revious record     f)orward byte      b)ackward byte");
+    move(LINES-1,0); printw("i)nfo          q)uit");
 
     if /* position before end of system area */ /*{{{*/
-    (pos<(drive.boottrk*drive.sectrk*drive.secLength))
+    (trackSts.track < drive.boottrk)
     {
       const char *msg;
 
       msg="System area"; move(0,(COLS-strlen(msg))/2); printw(msg);
       move(LINES-3,36); printw("F)orward 16 byte   B)ackward 16 byte");
-      if (!reload) data(&drive,buf,pos);
+      if (!reload) data(&drive,buf,secOffset);
       switch (ch=getch())
       {
         case 'F': /* next 16 byte */ /*{{{*/
         {
-          if (pos+16<(drive.sectrk*drive.tracks*(off_t)drive.secLength))
-          {
-            if (pos/drive.secLength!=(pos+16)/drive.secLength) reload=1;
-            pos+=16;
+          off_t newOffset = secOffset+16;
+
+          if (newOffset >= trackSts.secLength) {
+            if (trackSts.track == (drive.tracks-1) && trackSts.sector == (trackSts.secPerTrack-1))
+              break;
+            newOffset -= trackSts.secLength;
+            trackSts.sector++;
+            if (trackSts.sector == trackSts.secPerTrack)
+            {
+              trackSts.sector=0;
+              trackSts.track++;
+            }
+            reload=1;
           }
+
+          secOffset = newOffset;
           break;
         }
         /*}}}*/
         case 'B': /* previous 16 byte */ /*{{{*/
         {
-          if (pos>=16)
-          {
-            if (pos/drive.secLength!=(pos-16)/drive.secLength) reload=1;
-            pos-=16;
+          off_t newOffset = secOffset-16;
+
+          if (newOffset < 0) {
+            if (trackSts.track == 0 && trackSts.sector == 0)
+              break;
+            // Compute the new offset and sector in reload
+            reload=1;
           }
+
+          secOffset = newOffset;
           break;
         }
         /*}}}*/
@@ -307,12 +373,12 @@ int main(int argc, char *argv[]) /*{{{*/
     }
     /*}}}*/
     else if /* position before end of directory area */ /*{{{*/
-    (pos<(drive.boottrk*drive.sectrk*drive.secLength+drive.maxdir*32))
+    (trackSts.track == drive.boottrk && trackSts.sector == 0)
     {
       const char *msg;
-      unsigned long entrystart=(pos&~0x1f)%drive.secLength;
-      int entry=(pos-(drive.boottrk*drive.sectrk*drive.secLength))>>5;
-      int offset=pos&0x1f;
+      unsigned long entrystart=secOffset&~0x1f;
+      int entry=secOffset>>5;
+      int offset=secOffset&0x1f;
 
       msg="Directory area"; move(0,(COLS-strlen(msg))/2); printw(msg);
       move(LINES-3,36); printw("F)orward entry     B)ackward entry");
@@ -631,26 +697,42 @@ int main(int argc, char *argv[]) /*{{{*/
         attroff(A_REVERSE);
       }
       /*}}}*/
-      if (!reload) data(&drive,buf,pos);
+      if (!reload) data(&drive,buf,secOffset);
       switch (ch=getch())
       {
         case 'F': /* next entry */ /*{{{*/
         {
-          if (pos+32<(drive.sectrk*drive.tracks*(off_t)drive.secLength))
-          {
-            if (pos/drive.secLength!=(pos+32)/drive.secLength) reload=1;
-            pos+=32;
+          off_t newOffset = secOffset+32;
+
+          if (newOffset >= trackSts.secLength) {
+            if (trackSts.track == (drive.tracks-1) && trackSts.sector == (trackSts.secPerTrack-1))
+              break;
+            newOffset -= trackSts.secLength;
+            trackSts.sector++;
+            if (trackSts.sector == trackSts.secPerTrack)
+            {
+              trackSts.sector=0;
+              trackSts.track++;
+            }
+            reload=1;
           }
+
+          secOffset = newOffset;
           break;
         }
         /*}}}*/
         case 'B': /* previous entry */ /*{{{*/
         {
-          if (pos>=32)
-          {
-            if (pos/drive.secLength!=(pos-32)/drive.secLength) reload=1;
-            pos-=32;
+          off_t newOffset = secOffset-32;
+
+          if (newOffset < 0) {
+            if (trackSts.track == 0 && trackSts.sector == 0)
+              break;
+            // Compute the new offset and sector in reload
+            reload=1;
           }
+
+          secOffset = newOffset;
           break;
         }
         /*}}}*/
@@ -662,7 +744,7 @@ int main(int argc, char *argv[]) /*{{{*/
       const char *msg;
 
       msg="Data area"; move(0,(COLS-strlen(msg))/2); printw(msg);
-      if (!reload) data(&drive,buf,pos);
+      if (!reload) data(&drive,buf,secOffset);
       ch=getch();
     }
     /*}}}*/
@@ -672,61 +754,94 @@ int main(int argc, char *argv[]) /*{{{*/
     {
       case 'n': /* next record */ /*{{{*/
       {
-        if (pos+128<(drive.sectrk*drive.tracks*(off_t)drive.secLength))
-        {
-          if (pos/drive.secLength!=(pos+128)/drive.secLength) reload=1;
-          pos+=128;
+        off_t newOffset = secOffset+128;
+
+        if (newOffset >= trackSts.secLength) {
+          if (trackSts.track == (drive.tracks-1) && trackSts.sector == (trackSts.secPerTrack-1))
+            break;
+          newOffset -= trackSts.secLength;
+          trackSts.sector++;
+          if (trackSts.sector == trackSts.secPerTrack)
+          {
+            trackSts.sector=0;
+            trackSts.track++;
+          }
+          reload=1;
         }
+
+        secOffset = newOffset;
         break;
       }
       /*}}}*/
       case 'p': /* previous record */ /*{{{*/
       {
-        if (pos>=128)
-        {
-          if (pos/drive.secLength!=(pos-128)/drive.secLength) reload=1;
-          pos-=128;
+        off_t newOffset = secOffset-128;
+
+        if (newOffset < 0) {
+          if (trackSts.track == 0 && trackSts.sector == 0)
+            break;
+          // Compute the new offset and sector in reload
+          reload=1;
         }
+
+        secOffset = newOffset;
         break;
       }
       /*}}}*/
       case 'N': /* next track */ /*{{{*/
       {
-        if ((pos+drive.sectrk*drive.secLength)<(drive.sectrk*drive.tracks*drive.secLength))
-        {
-          pos+=drive.sectrk*drive.secLength;
-          reload=1;
-        }
+        if (trackSts.track == (drive.tracks-1))
+            break;
+
+        trackSts.track++;
+        reload=1;
         break;
       }
       /*}}}*/
       case 'P': /* previous track */ /*{{{*/
       {
-        if (pos>=drive.sectrk*drive.secLength)
-        {
-          pos-=drive.sectrk*drive.secLength;
-          reload=1;
-        }
+        if (trackSts.track == 0)
+          break;
+
+        trackSts.track--;
+        reload=1;
         break;
       }
       /*}}}*/
       case 'b': /* byte back */ /*{{{*/
       {
-        if (pos)
-        {
-          if (pos/drive.secLength!=(pos-1)/drive.secLength) reload=1;
-          --pos;
+        off_t newOffset = secOffset-1;
+
+        if (newOffset < 0) {
+          if (trackSts.track == 0 && trackSts.sector == 0)
+            break;
+          // Compute the new offset and sector in reload
+          reload=1;
         }
+
+        secOffset = newOffset;
         break;
       }
       /*}}}*/
       case 'f': /* byte forward */ /*{{{*/
       {
-        if (pos+1<drive.tracks*drive.sectrk*drive.secLength)
-        {
-          if (pos/drive.secLength!=(pos+1)/drive.secLength) reload=1;
-          ++pos;
+        off_t newOffset = secOffset+1;
+
+        if (newOffset >= trackSts.secLength) {
+          if (trackSts.track == (drive.tracks-1) && trackSts.sector == (trackSts.secPerTrack-1))
+            break;
+
+          newOffset -= trackSts.secLength;
+          trackSts.sector++;
+          if (trackSts.sector == trackSts.secPerTrack)
+          {
+            trackSts.sector=0;
+            trackSts.track++;
+          }
+          reload=1;
         }
+
+        secOffset = newOffset;
         break;
       }
       /*}}}*/

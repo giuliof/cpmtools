@@ -8,14 +8,18 @@
 #define CPMDRV_WINNT 2 /* Windows NT floppy drive accessed via CreateFile */
 #endif
 
+struct trackFmt {
+  int secLength;
+  int sectrk;
+};
+
 struct Device
 {
   int opened;
 
-  int secLength;
   int tracks;
-  int sectrk;
   off_t offset;
+  struct trackFmt *geometry;
 #if HAVE_LIBDSK_H
   DSK_PDRIVER   dev;
   DSK_GEOMETRY geom; 
@@ -28,9 +32,10 @@ struct Device
 };
 
 const char *Device_open(struct Device *self, const char *filename, int mode, const char *deviceOpts);
-const char *Device_setGeometry(struct Device *self, int secLength, int sectrk, int tracks, off_t offset, const char *libdskGeometry);
+const char *Device_setGeometry(struct Device *self, int secLength, int sectrk, int tracks, off_t offset, const struct trackFmt *boottrkfmt, const char *libdskGeometry);
 const char *Device_close(struct Device *self);
 const char *Device_readSector(const struct Device *self, int track, int sector, char *buf);
 const char *Device_writeSector(const struct Device *self, int track, int sector, const char *buf);
+void Device_getTrackGeometry(const struct Device *this, int track, int *secPerTrack, int *bytesPerSector);
 
 #endif
