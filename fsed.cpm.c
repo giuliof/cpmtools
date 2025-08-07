@@ -333,6 +333,7 @@ int main(int argc, char *argv[]) /*{{{*/
       if (!reload) data(&drive,buf,secOffset);
       switch (ch=getch())
       {
+        case KEY_DOWN:
         case 'F': /* next 16 byte */ /*{{{*/
         {
           off_t newOffset = secOffset+16;
@@ -354,6 +355,7 @@ int main(int argc, char *argv[]) /*{{{*/
           break;
         }
         /*}}}*/
+        case KEY_UP:
         case 'B': /* previous 16 byte */ /*{{{*/
         {
           off_t newOffset = secOffset-16;
@@ -700,6 +702,7 @@ int main(int argc, char *argv[]) /*{{{*/
       if (!reload) data(&drive,buf,secOffset);
       switch (ch=getch())
       {
+        case KEY_DOWN:
         case 'F': /* next entry */ /*{{{*/
         {
           off_t newOffset = secOffset+32;
@@ -721,6 +724,7 @@ int main(int argc, char *argv[]) /*{{{*/
           break;
         }
         /*}}}*/
+        case KEY_UP:
         case 'B': /* previous entry */ /*{{{*/
         {
           off_t newOffset = secOffset-32;
@@ -752,6 +756,7 @@ int main(int argc, char *argv[]) /*{{{*/
     /* process common commands */ /*{{{*/
     switch (ch)
     {
+      case KEY_NPAGE:
       case 'n': /* next record */ /*{{{*/
       {
         off_t newOffset = secOffset+128;
@@ -773,6 +778,7 @@ int main(int argc, char *argv[]) /*{{{*/
         break;
       }
       /*}}}*/
+      case KEY_PPAGE:
       case 'p': /* previous record */ /*{{{*/
       {
         off_t newOffset = secOffset-128;
@@ -808,6 +814,7 @@ int main(int argc, char *argv[]) /*{{{*/
         break;
       }
       /*}}}*/
+      case KEY_LEFT:
       case 'b': /* byte back */ /*{{{*/
       {
         off_t newOffset = secOffset-1;
@@ -823,6 +830,7 @@ int main(int argc, char *argv[]) /*{{{*/
         break;
       }
       /*}}}*/
+      case KEY_RIGHT:
       case 'f': /* byte forward */ /*{{{*/
       {
         off_t newOffset = secOffset+1;
